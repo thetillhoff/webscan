@@ -3,6 +3,7 @@ package tlsScan
 import (
 	"crypto/tls"
 	"log/slog"
+	"net"
 	"sync"
 
 	"github.com/thetillhoff/webscan/v5/pkg/status"
@@ -10,7 +11,7 @@ import (
 )
 
 func checkTLSVersion(status *status.Status, target types.Target, ip string, tlsVersion uint16, allowedTlsVersions chan<- uint16, wg *sync.WaitGroup) {
-	var targetEndpoint = ip + ":" + target.Port()
+	var targetEndpoint = net.JoinHostPort(ip, target.Port())
 
 	defer wg.Done()
 	defer status.SpinningXOfUpdate()

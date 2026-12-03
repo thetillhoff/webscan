@@ -17,7 +17,7 @@ var dialer = &net.Dialer{Timeout: 5 * time.Second}
 // checks whether the certificate is valid
 func evaluateTLSCertificate(target types.Target, ip string) ([]certInfo, error, error) {
 	var (
-		targetEndpoint = ip + ":" + target.Port()
+		targetEndpoint = net.JoinHostPort(ip, target.Port())
 		err            error
 
 		certInfos = []certInfo{}
