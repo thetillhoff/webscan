@@ -12,8 +12,9 @@ import (
 
 // Checks whether a tcp connection can be established to the specified <ip>:<port> combo.
 func isOpenTcpPort(wg *sync.WaitGroup, status *status.Status, ipPortTuple IpPortTuple, portChannel chan IpPortTuple, timeout time.Duration) {
-	defer status.SpinningXOfUpdate()
+	// Deferred calls run last-in first-out: Done must run last, so the progress update finishes before Wait returns.
 	defer wg.Done()
+	defer status.SpinningXOfUpdate()
 
 	slog.Debug("portScan: Checking tcp port started", "ip", ipPortTuple.Ip, "port", ipPortTuple.Port)
 

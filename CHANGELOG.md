@@ -6,6 +6,7 @@
 
 - **IPv6 port scan**: The port scan never found an open port on an IPv6 address, because it built the address as `ip:port` without brackets. Every AAAA address showed all ports as closed. The scan now uses `net.JoinHostPort`
 - **IPv6 TLS scan**: The TLS scan had the same address bug in the certificate, TLS version and cipher checks. It skipped every AAAA address
+- **Port scan progress count**: The scan could end before the last progress update, so the final count could stay below the total (for example 499/500). It is a data race on the counter. The update now runs before the scan counts the port as done
 - **Port scan file descriptors**: The port scan did not close the connection to an open port. Each open port kept one file descriptor until the program ended
 
 ## v5.4.68
