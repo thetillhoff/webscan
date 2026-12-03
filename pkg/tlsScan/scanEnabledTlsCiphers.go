@@ -3,6 +3,7 @@ package tlsScan
 import (
 	"crypto/tls"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/thetillhoff/webscan/v5/pkg/status"
@@ -20,12 +21,11 @@ func scanEnabledTLSCiphers(status *status.Status, target types.Target, ip string
 		enabledTlsCiphers = []tls.CipherSuite{}
 	)
 
-	// Create list of all ciphers
-	for _, cipher := range tls.CipherSuites() {
-		ciphers = append(ciphers, *cipher)
-	}
-	for _, cipher := range tls.InsecureCipherSuites() {
-		ciphers = append(ciphers, *cipher)
+	// Create list of all ciphers that can be probed (Go cannot select TLS 1.3 suites)
+	for _, cipher := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		if slices.ContainsFunc(cipher.SupportedVersions, func(v uint16) bool { return v < tls.VersionTLS13 }) {
+			ciphers = append(ciphers, *cipher)
+		}
 	}
 
 	enabledTlsCiphersChan = make(chan tls.CipherSuite, len(ciphers))

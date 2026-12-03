@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v5.4.68
+
+### Fixes
+
+- **TLS cipher scan**: The scan listed ciphers that the server does not accept (3DES, RC4, ECDSA ciphers on RSA servers) when the server supports TLS 1.3. A TLS 1.3 handshake ignores the cipher list, so every cipher counted as enabled. The probe now stops at TLS 1.2 and skips the TLS 1.3 suites, which Go cannot select
+- **TLS cipher scan with a bad certificate**: A server with an expired or mismatched certificate showed no ciphers at all. The probe now skips certificate verification, because it only tests the negotiation
+
 ## v5.4.4
 
 ### Fixes
