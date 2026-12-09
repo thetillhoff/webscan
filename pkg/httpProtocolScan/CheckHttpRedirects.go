@@ -138,22 +138,27 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 	return result, nil
 }
 
-// Special-purpose ranges that net/netip's IsPrivate and IsGlobalUnicast let through.
-var reservedPrefixes = []netip.Prefix{
+// Special-purpose IPv4 ranges that netip's IsPrivate and IsGlobalUnicast let through.
+var reservedV4 = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
 	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved
-	netip.MustParsePrefix("fec0::/10"),     // deprecated site-local
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
+// Special-purpose IPv6 ranges inside 2000::/3. Everything outside 2000::/3 is denied,
+// which also covers NAT64, IPv4-compatible and site-local addresses.
 var (
-	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFour   = netip.MustParsePrefix("2002::/16")
+	globalV6   = netip.MustParsePrefix("2000::/3")
+	reservedV6 = []netip.Prefix{
+		netip.MustParsePrefix("2001::/32"),     // Teredo
+		netip.MustParsePrefix("2001:db8::/32"), // documentation
+		netip.MustParsePrefix("2002::/16"),     // 6to4 embeds an IPv4 address
+	}
 )
 
-// isPublicIP is deny-by-default: only global unicast addresses outside private and reserved
-// ranges pass. An IPv4 address embedded in a NAT64 or 6to4 address must pass as well.
+// isPublicIP is an allowlist: only globally routable unicast addresses pass.
 func isPublicIP(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -163,17 +168,17 @@ func isPublicIP(ip net.IP) bool {
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
 		return false
 	}
-	for _, prefix := range reservedPrefixes {
+	reserved := reservedV4
+	if addr.Is6() {
+		if !globalV6.Contains(addr) {
+			return false
+		}
+		reserved = reservedV6
+	}
+	for _, prefix := range reserved {
 		if prefix.Contains(addr) {
 			return false
 		}
-	}
-	b := addr.As16()
-	switch {
-	case nat64Prefix.Contains(addr):
-		return isPublicIP(net.IP(b[12:16]))
-	case sixToFour.Contains(addr):
-		return isPublicIP(net.IP(b[2:6]))
 	}
 	return true
 }
