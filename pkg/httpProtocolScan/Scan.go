@@ -58,17 +58,15 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	var httpStatusCode, httpsStatusCode int
-	var httpRedirectLocation, httpsRedirectLocation string
+	var httpCheck, httpsCheck redirectCheck
 	var httpAvailable, httpsAvailable bool
 
 	go func() {
 		defer wg.Done()
 		target80 := target
 		target80.OverrideSchema(types.HTTP)
-		statusCode, redirectLocation, err := CheckHTTPRedirects(target80, config.timeout)
-		httpStatusCode = statusCode
-		httpRedirectLocation = redirectLocation
+		var err error
+		httpCheck, err = CheckHTTPRedirects(target80, config.timeout)
 		httpAvailable = err == nil
 	}()
 
@@ -76,19 +74,22 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 		defer wg.Done()
 		target443 := target
 		target443.OverrideSchema(types.HTTPS)
-		statusCode, redirectLocation, err := CheckHTTPRedirects(target443, config.timeout)
-		httpsStatusCode = statusCode
-		httpsRedirectLocation = redirectLocation
+		var err error
+		httpsCheck, err = CheckHTTPRedirects(target443, config.timeout)
 		httpsAvailable = err == nil
 	}()
 
 	wg.Wait()
 
-	result.httpStatusCode = httpStatusCode
-	result.httpRedirectLocation = httpRedirectLocation
+	result.httpStatusCode = httpCheck.statusCode
+	result.httpRedirectLocation = httpCheck.location
+	result.httpBodySize = httpCheck.bodySize
+	result.httpRedirectChain = httpCheck.chain
 	result.isAvailableViaHttp = httpAvailable
-	result.httpsStatusCode = httpsStatusCode
-	result.httpsRedirectLocation = httpsRedirectLocation
+	result.httpsStatusCode = httpsCheck.statusCode
+	result.httpsRedirectLocation = httpsCheck.location
+	result.httpsBodySize = httpsCheck.bodySize
+	result.httpsRedirectChain = httpsCheck.chain
 	result.isAvailableViaHttps = httpsAvailable
 
 	// Check HTTP versions for port 80 and port 443 in parallel

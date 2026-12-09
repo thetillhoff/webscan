@@ -4,21 +4,39 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
 	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
 
-// CheckHTTPRedirects checks if the target redirects without following it.
-// Returns the status code, redirect location (empty if no redirect), and error.
-func CheckHTTPRedirects(target types.Target, timeout time.Duration) (int, string, error) {
-	var (
-		statusCode       = 0
-		redirectLocation = ""
-	)
+const maxRedirectHops = 10
+
+// Hop is one URL of a redirect chain. Status 0 means the URL was unreachable.
+type Hop struct {
+	URL    string
+	Status int
+}
+
+type redirectCheck struct {
+	statusCode int
+	location   string // empty if the target does not redirect
+	bodySize   int    // body of the first response
+	chain      []Hop  // first hop is the target itself; only set when it redirects
+}
+
+func isRedirectStatus(statusCode int) bool {
+	return statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308
+}
+
+// CheckHTTPRedirects requests the target without following redirects, then walks the
+// redirect chain hop by hop (at most maxRedirectHops) to report where it ends.
+func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectCheck, error) {
+	var result redirectCheck
 
 	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects started", target.Schema().String()))
 
@@ -35,20 +53,56 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (int, string
 	resp, err := noFollowClient.Get(target.UrlString())
 	if err != nil {
 		if os.IsTimeout(err) {
-			return statusCode, redirectLocation, errors.New("http call exceeded timeout")
+			return result, errors.New("http call exceeded timeout")
 		}
 		slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects unsuccessful", target.Schema().String()), "error", err)
-		return statusCode, redirectLocation, err
+		return result, err
 	}
 
-	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
 
-	statusCode = resp.StatusCode
-	if statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308 {
-		redirectLocation = resp.Header.Get("Location")
+	result.statusCode = resp.StatusCode
+	result.bodySize = len(body)
+
+	if !isRedirectStatus(resp.StatusCode) {
+		return result, nil
 	}
 
-	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects completed", target.Schema().String()), "statusCode", statusCode, "redirectLocation", redirectLocation)
+	result.location = resp.Header.Get("Location")
+	current := target.UrlString()
+	result.chain = []Hop{{current, resp.StatusCode}}
+	visited := map[string]bool{current: true}
+	location := result.location
 
-	return statusCode, redirectLocation, nil
+	for len(result.chain) < maxRedirectHops && location != "" {
+		base, parseErr := url.Parse(current)
+		next, nextErr := url.Parse(location)
+		if parseErr != nil || nextErr != nil {
+			break
+		}
+		current = base.ResolveReference(next).String()
+		if visited[current] {
+			result.chain = append(result.chain, Hop{current, 0})
+			break
+		}
+		visited[current] = true
+
+		hopResp, hopErr := noFollowClient.Get(current)
+		if hopErr != nil {
+			result.chain = append(result.chain, Hop{current, 0})
+			break
+		}
+		_ = hopResp.Body.Close()
+		result.chain = append(result.chain, Hop{current, hopResp.StatusCode})
+
+		location = ""
+		if isRedirectStatus(hopResp.StatusCode) {
+			location = hopResp.Header.Get("Location")
+		}
+	}
+
+	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects completed", target.Schema().String()), "statusCode", result.statusCode, "redirectLocation", result.location, "hops", len(result.chain))
+
+	return result, nil
 }
