@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/thetillhoff/webscan/v5/pkg/types"
@@ -50,6 +52,25 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 		},
 	}
 
+	// Hops to other hosts come from the server's Location header, so they must not
+	// reach internal addresses (SSRF). Checked at connect time, after DNS resolution.
+	publicOnlyClient := &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: noFollowClient.CheckRedirect,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: (&net.Dialer{
+				Control: func(_, address string, _ syscall.RawConn) error {
+					host, _, splitErr := net.SplitHostPort(address)
+					if splitErr != nil || types.IsPrivateIP(host) {
+						return errors.New("redirect hop to a non-public address")
+					}
+					return nil
+				},
+			}).DialContext,
+		},
+	}
+
 	resp, err := noFollowClient.Get(target.UrlString())
 	if err != nil {
 		if os.IsTimeout(err) {
@@ -81,14 +102,23 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 		if parseErr != nil || nextErr != nil {
 			break
 		}
-		current = base.ResolveReference(next).String()
+		resolved := base.ResolveReference(next)
+		current = resolved.String()
+		if resolved.Scheme != "http" && resolved.Scheme != "https" {
+			result.chain = append(result.chain, Hop{current, 0})
+			break
+		}
 		if visited[current] {
 			result.chain = append(result.chain, Hop{current, 0})
 			break
 		}
 		visited[current] = true
 
-		hopResp, hopErr := noFollowClient.Get(current)
+		hopClient := publicOnlyClient
+		if resolved.Hostname() == target.Hostname() {
+			hopClient = noFollowClient
+		}
+		hopResp, hopErr := hopClient.Get(current)
 		if hopErr != nil {
 			result.chain = append(result.chain, Hop{current, 0})
 			break
