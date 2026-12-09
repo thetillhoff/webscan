@@ -62,7 +62,7 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 			DialContext: (&net.Dialer{
 				Control: func(_, address string, _ syscall.RawConn) error {
 					host, _, splitErr := net.SplitHostPort(address)
-					if splitErr != nil || types.IsPrivateIP(host) {
+					if splitErr != nil || !isPublicIP(net.ParseIP(host)) {
 						return errors.New("redirect hop to a non-public address")
 					}
 					return nil
@@ -135,4 +135,12 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects completed", target.Schema().String()), "statusCode", result.statusCode, "redirectLocation", result.location, "hops", len(result.chain))
 
 	return result, nil
+}
+
+// cgnatRange is RFC6598 (100.64.0.0/10), not covered by net.IP.IsPrivate.
+var cgnatRange = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// isPublicIP is deny-by-default: only global unicast addresses outside private and CGNAT ranges pass.
+func isPublicIP(ip net.IP) bool {
+	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnatRange.Contains(ip)
 }
