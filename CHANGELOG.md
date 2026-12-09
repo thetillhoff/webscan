@@ -6,6 +6,7 @@
 
 - **Redirecting HTTP side**: A schema that answers with a redirect no longer runs the header, content and well-known files scans. Before, the well-known files scan printed "robots.txt not found" for the 301 response, and the other scans silently scanned the redirect target under the wrong label
 - **Redirect report**: The protocol scan now prints the exact status code, the body size and the full redirect chain (up to 10 hops, loops marked) for each redirecting schema, and states that the web scans are skipped
+- **Redirect hop safety**: The chain walk refuses a hop to another host when it resolves to a non-public address (private, loopback, link-local, CGNAT, reserved, 6to4, Teredo, NAT64) or uses a scheme other than http and https. In server mode, a redirect can no longer reach internal addresses through this scan. The server domain and IP blocklists do not apply to hops
 
 ## v5.4.69
 
