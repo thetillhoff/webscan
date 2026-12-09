@@ -258,8 +258,8 @@ func (engine *Engine) Scan(ctx context.Context, input string) error {
 	}
 
 	// HTTP web scans (header, content, known files) on the primary target.
-	httpAvail := hasIPs && engine.portScanResult.IsPortOpen(80) && engine.httpProtocolScanResult.IsAvailableViaHttp()
-	httpsAvail := hasIPs && engine.portScanResult.IsPortOpen(443) && engine.httpProtocolScanResult.IsAvailableViaHttps()
+	httpAvail := hasIPs && engine.portScanResult.IsPortOpen(80) && engine.httpProtocolScanResult.IsAvailableViaHttp() && !engine.httpProtocolScanResult.HttpRedirects()
+	httpsAvail := hasIPs && engine.portScanResult.IsPortOpen(443) && engine.httpProtocolScanResult.IsAvailableViaHttps() && !engine.httpProtocolScanResult.HttpsRedirects()
 
 	if err := engine.scanWebTarget(engine.target, httpAvail, httpsAvail); err != nil {
 		return err

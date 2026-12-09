@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 )
 
 func PrintResult(result Result, out io.Writer) {
@@ -21,11 +22,11 @@ func PrintResult(result Result, out io.Writer) {
 	}
 
 	if result.httpRedirectLocation != "" {
-		messages = append(messages, fmt.Sprintf("\nHTTP redirects to: %s (status %d)", result.httpRedirectLocation, result.httpStatusCode))
+		messages = append(messages, redirectMessage("HTTP", result.httpStatusCode, result.httpBodySize, result.httpRedirectChain))
 	}
 
 	if result.httpsRedirectLocation != "" {
-		messages = append(messages, fmt.Sprintf("\nHTTPS redirects to: %s (status %d)", result.httpsRedirectLocation, result.httpsStatusCode))
+		messages = append(messages, redirectMessage("HTTPS", result.httpsStatusCode, result.httpsBodySize, result.httpsRedirectChain))
 	}
 
 	if len(result.httpVersions) > 0 {
@@ -61,4 +62,16 @@ func PrintResult(result Result, out io.Writer) {
 
 	slog.Debug("httpProtocolScan: Printing result completed")
 
+}
+
+func redirectMessage(label string, statusCode int, bodySize int, chain []Hop) string {
+	steps := make([]string, 0, len(chain))
+	for _, hop := range chain {
+		if hop.Status == 0 {
+			steps = append(steps, fmt.Sprintf("%s (unreachable or loop)", hop.URL))
+		} else {
+			steps = append(steps, fmt.Sprintf("%s (%d)", hop.URL, hop.Status))
+		}
+	}
+	return fmt.Sprintf("\n%s redirects (status %d, body %d bytes). Redirect chain: %s\nWeb scans for %s are skipped, because it only redirects.", label, statusCode, bodySize, strings.Join(steps, " -> "), label)
 }

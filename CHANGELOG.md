@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v5.4.75
+
+### Fixes
+
+- **Redirecting HTTP side**: A schema that answers with a redirect no longer runs the header, content and well-known files scans. Before, the well-known files scan printed "robots.txt not found" for the 301 response, and the other scans silently scanned the redirect target under the wrong label
+- **Redirect report**: The protocol scan now prints the exact status code, the body size and the full redirect chain (up to 10 hops, loops marked) for each redirecting schema, and states that the web scans are skipped
+
 ## v5.4.69
 
 ### Fixes
