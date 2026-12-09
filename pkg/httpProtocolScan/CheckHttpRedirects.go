@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"syscall"
@@ -137,10 +138,42 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 	return result, nil
 }
 
-// cgnatRange is RFC6598 (100.64.0.0/10), not covered by net.IP.IsPrivate.
-var cgnatRange = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+// Special-purpose ranges that net/netip's IsPrivate and IsGlobalUnicast let through.
+var reservedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved
+	netip.MustParsePrefix("fec0::/10"),     // deprecated site-local
+}
 
-// isPublicIP is deny-by-default: only global unicast addresses outside private and CGNAT ranges pass.
+var (
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour   = netip.MustParsePrefix("2002::/16")
+)
+
+// isPublicIP is deny-by-default: only global unicast addresses outside private and reserved
+// ranges pass. An IPv4 address embedded in a NAT64 or 6to4 address must pass as well.
 func isPublicIP(ip net.IP) bool {
-	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnatRange.Contains(ip)
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, prefix := range reservedPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	b := addr.As16()
+	switch {
+	case nat64Prefix.Contains(addr):
+		return isPublicIP(net.IP(b[12:16]))
+	case sixToFour.Contains(addr):
+		return isPublicIP(net.IP(b[2:6]))
+	}
+	return true
 }
