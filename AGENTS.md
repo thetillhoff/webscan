@@ -2,6 +2,14 @@
 
 CLI + web scanner. `cmd/webscan` (CLI), `cmd/webscan-web` (server). Scan engine: `pkg/webscan/`, per-scan packages `pkg/*Scan/`.
 
+## SSRF guard
+
+Every connection of a scan to a target goes through the engine's `*netguard.Guard` (`pkg/netguard`). The web server sets it; the CLI passes nil.
+
+- A new HTTP client gets `DialContext: (&net.Dialer{Control: guard.Control}).DialContext`. A QUIC client gets `Dial: guard.DialQUIC`. A client without it can reach cluster-internal hosts through a redirect or DNS rebinding.
+- A new scan that dials IPs from the DNS result needs nothing more: the engine refuses blocked DNS addresses before the port and TLS scans.
+- Pod egress in `~/code/infra/kubernetes/apps/hydra/webscan/ciliumNetworkPolicy-webscan-egress.yaml` is the second layer. A new cluster-internal dependency needs a rule there.
+
 ## Hosted deployment (hydra)
 
 Runs on the hydra cluster. Use `KUBECONFIG=~/code/infra/pulumi/kubeconfig` and `--context=admin@hydra`.
