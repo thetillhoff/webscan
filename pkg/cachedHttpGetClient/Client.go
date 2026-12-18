@@ -2,9 +2,12 @@ package cachedHttpGetClient
 
 import (
 	"crypto/tls"
+	"net"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 )
 
 type Client struct {
@@ -16,7 +19,7 @@ type Client struct {
 	responses map[string]Response
 }
 
-func NewClient(timeout time.Duration, followRedirects int, verifyTls bool, userAgent string) Client {
+func NewClient(timeout time.Duration, followRedirects int, verifyTls bool, userAgent string, guard *netguard.Guard) Client {
 	var client Client
 
 	client.client = &http.Client{
@@ -30,6 +33,7 @@ func NewClient(timeout time.Duration, followRedirects int, verifyTls bool, userA
 		},
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: !verifyTls},
+			DialContext:     (&net.Dialer{Control: guard.Control}).DialContext,
 		},
 	}
 

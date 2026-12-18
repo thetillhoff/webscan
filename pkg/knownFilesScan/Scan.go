@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/status"
 	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
@@ -41,6 +43,7 @@ var knownFiles = []fileCheck{
 
 type scanConfig struct {
 	timeout time.Duration
+	guard   *netguard.Guard
 }
 
 type ConfigOption func(*scanConfig)
@@ -48,6 +51,13 @@ type ConfigOption func(*scanConfig)
 func WithTimeout(timeout time.Duration) ConfigOption {
 	return func(sc *scanConfig) {
 		sc.timeout = timeout
+	}
+}
+
+// WithGuard refuses connections to addresses the guard does not allow
+func WithGuard(guard *netguard.Guard) ConfigOption {
+	return func(sc *scanConfig) {
+		sc.guard = guard
 	}
 }
 
@@ -71,6 +81,9 @@ func Scan(target types.Target, status *status.Status, schema types.Schema, optio
 		Timeout: config.timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{Control: config.guard.Control}).DialContext,
 		},
 	}
 

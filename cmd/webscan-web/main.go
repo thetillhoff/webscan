@@ -37,6 +37,10 @@ func main() {
 	redisPassword := flag.String("redis-password", "", "Redis password")
 	redisDB := flag.Int("redis-db", 0, "Redis database index")
 	maxQueueSize := flag.Int("max-queue-size", 1000, "Maximum number of queued jobs")
+	ipScanLimit := flag.Int("ip-scan-limit", 10, "Maximum number of scans per client IP (IPv6: per /64) in each ip-scan-window, 0 disables the limit")
+	ipScanWindow := flag.Duration("ip-scan-window", time.Hour, "Time window of ip-scan-limit")
+	targetCooldown := flag.Duration("target-cooldown", 5*time.Minute, "Time in which a new request for the same target and options gets the recent scan, 0 disables it")
+	maxStreamsPerIP := flag.Int("max-streams-per-ip", 4, "Maximum number of open status streams per client IP (IPv6: per /64), 0 disables the limit")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 
 	flag.Parse()
@@ -98,6 +102,10 @@ func main() {
 		domainBlocklist,
 		ipBlocklist,
 		allowPrivateTargets,
+		*ipScanLimit,
+		*ipScanWindow,
+		*targetCooldown,
+		*maxStreamsPerIP,
 	)
 	if err != nil {
 		slog.Error("Could not create webscan web server", "error", err)

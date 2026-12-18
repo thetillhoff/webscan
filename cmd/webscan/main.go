@@ -223,6 +223,7 @@ GLOBAL OPTIONS:{{range .VisibleFlags}}
 				cmd.Duration("timeout"),
 				opts,
 				&writeMutex,
+				nil, // the CLI scans private networks too
 			)
 			if err != nil {
 				slog.Error("could not create webscan engine with provided parameters", "error", err)

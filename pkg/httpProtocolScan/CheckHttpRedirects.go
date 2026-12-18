@@ -8,12 +8,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
-	"syscall"
 	"time"
 
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
 
@@ -32,45 +31,39 @@ type redirectCheck struct {
 	chain      []Hop  // first hop is the target itself; only set when it redirects
 }
 
-func isRedirectStatus(statusCode int) bool {
-	return statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308
-}
-
-// CheckHTTPRedirects requests the target without following redirects, then walks the
-// redirect chain hop by hop (at most maxRedirectHops) to report where it ends.
-func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectCheck, error) {
-	var result redirectCheck
-
-	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects started", target.Schema().String()))
-
-	noFollowClient := &http.Client{
+func guardedNoFollowClient(timeout time.Duration, guard *netguard.Guard) *http.Client {
+	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext:     (&net.Dialer{Control: guard.Control}).DialContext,
 		},
 	}
+}
+
+func isRedirectStatus(statusCode int) bool {
+	return statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308
+}
+
+// CheckHTTPRedirects requests the target without following redirects, then walks the
+// redirect chain hop by hop (at most maxRedirectHops) to report where it ends.
+func CheckHTTPRedirects(target types.Target, timeout time.Duration, guard *netguard.Guard) (redirectCheck, error) {
+	var result redirectCheck
+
+	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects started", target.Schema().String()))
+
+	noFollowClient := guardedNoFollowClient(timeout, guard)
 
 	// Hops to other hosts come from the server's Location header, so they must not
-	// reach internal addresses (SSRF). Checked at connect time, after DNS resolution.
-	publicOnlyClient := &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: noFollowClient.CheckRedirect,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			DialContext: (&net.Dialer{
-				Control: func(_, address string, _ syscall.RawConn) error {
-					host, _, splitErr := net.SplitHostPort(address)
-					if splitErr != nil || !isPublicIP(net.ParseIP(host)) {
-						return errors.New("redirect hop to a non-public address")
-					}
-					return nil
-				},
-			}).DialContext,
-		},
+	// reach internal addresses, also when the caller scans without a guard.
+	hopGuard := guard
+	if hopGuard == nil {
+		hopGuard = netguard.PublicOnly
 	}
+	publicOnlyClient := guardedNoFollowClient(timeout, hopGuard)
 
 	resp, err := noFollowClient.Get(target.UrlString())
 	if err != nil {
@@ -136,49 +129,4 @@ func CheckHTTPRedirects(target types.Target, timeout time.Duration) (redirectChe
 	slog.Debug(fmt.Sprintf("httpProtocolScan: Checking %s redirects completed", target.Schema().String()), "statusCode", result.statusCode, "redirectLocation", result.location, "hops", len(result.chain))
 
 	return result, nil
-}
-
-// Special-purpose IPv4 ranges that netip's IsPrivate and IsGlobalUnicast let through.
-var reservedV4 = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
-
-// Special-purpose IPv6 ranges inside 2000::/3. Everything outside 2000::/3 is denied,
-// which also covers NAT64, IPv4-compatible and site-local addresses.
-var (
-	globalV6   = netip.MustParsePrefix("2000::/3")
-	reservedV6 = []netip.Prefix{
-		netip.MustParsePrefix("2001::/32"),     // Teredo
-		netip.MustParsePrefix("2001:db8::/32"), // documentation
-		netip.MustParsePrefix("2002::/16"),     // 6to4 embeds an IPv4 address
-	}
-)
-
-// isPublicIP is an allowlist: only globally routable unicast addresses pass.
-func isPublicIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
-	}
-	reserved := reservedV4
-	if addr.Is6() {
-		if !globalV6.Contains(addr) {
-			return false
-		}
-		reserved = reservedV6
-	}
-	for _, prefix := range reserved {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
 }

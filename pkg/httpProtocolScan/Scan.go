@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/status"
 	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
@@ -13,6 +14,7 @@ type scanConfig struct {
 	isAvailableViaPort80  bool
 	isAvailableViaPort443 bool
 	timeout               time.Duration
+	guard                 *netguard.Guard
 }
 
 type ConfigOption = types.Option[scanConfig]
@@ -35,6 +37,13 @@ func WithIsAvailableViaPort443(isAvailableViaPort443 bool) ConfigOption {
 func WithTimeout(timeout time.Duration) ConfigOption {
 	return func(sc *scanConfig) {
 		sc.timeout = timeout
+	}
+}
+
+// WithGuard refuses connections to addresses the guard does not allow
+func WithGuard(guard *netguard.Guard) ConfigOption {
+	return func(sc *scanConfig) {
+		sc.guard = guard
 	}
 }
 
@@ -66,7 +75,7 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 		target80 := target
 		target80.OverrideSchema(types.HTTP)
 		var err error
-		httpCheck, err = CheckHTTPRedirects(target80, config.timeout)
+		httpCheck, err = CheckHTTPRedirects(target80, config.timeout, config.guard)
 		httpAvailable = err == nil
 	}()
 
@@ -75,7 +84,7 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 		target443 := target
 		target443.OverrideSchema(types.HTTPS)
 		var err error
-		httpsCheck, err = CheckHTTPRedirects(target443, config.timeout)
+		httpsCheck, err = CheckHTTPRedirects(target443, config.timeout, config.guard)
 		httpsAvailable = err == nil
 	}()
 
@@ -103,7 +112,7 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 			defer wg2.Done()
 			target80 := target
 			target80.OverrideSchema(types.HTTP)
-			httpVersions, httpErr = CheckHTTPVersions(target80, config.timeout)
+			httpVersions, httpErr = CheckHTTPVersions(target80, config.timeout, config.guard)
 		}()
 	}
 
@@ -113,7 +122,7 @@ func Scan(target types.Target, status *status.Status, options ...ConfigOption) (
 			defer wg2.Done()
 			target443 := target
 			target443.OverrideSchema(types.HTTPS)
-			httpsVersions, httpsErr = CheckHTTPVersions(target443, config.timeout)
+			httpsVersions, httpsErr = CheckHTTPVersions(target443, config.timeout, config.guard)
 		}()
 	}
 

@@ -12,6 +12,7 @@ import (
 	"github.com/thetillhoff/webscan/v5/pkg/dnsScan"
 	"github.com/thetillhoff/webscan/v5/pkg/httpProtocolScan"
 	"github.com/thetillhoff/webscan/v5/pkg/ipScan"
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/portScan"
 	"github.com/thetillhoff/webscan/v5/pkg/status"
 	"github.com/thetillhoff/webscan/v5/pkg/subDomainScan"
@@ -30,6 +31,7 @@ type Engine struct {
 
 	resolver *net.Resolver // Nil resolver (==nil) is the same as a zero resolver which is the default system resolver
 	client   cachedHttpGetClient.Client
+	guard    *netguard.Guard // nil allows every address
 
 	stdout    io.Writer
 	dnsServer string
@@ -71,6 +73,7 @@ func NewEngine(
 	timeout time.Duration,
 	opts ScanOptions,
 	writeMutex *sync.Mutex,
+	guard *netguard.Guard,
 ) (Engine, error) {
 
 	var (
@@ -102,6 +105,7 @@ func NewEngine(
 		10,
 		false,
 		"Go-http-client/1.1",
+		guard,
 	)
 
 	engine = Engine{
@@ -110,6 +114,7 @@ func NewEngine(
 		status:           status.NewStatus(noColor, writeMutex, statusOut),
 		resolver:         resolver,
 		client:           client,
+		guard:            guard,
 		followRedirects:  followRedirects,
 		fullPortScan:     fullPortScan,
 		timeout:          timeout,

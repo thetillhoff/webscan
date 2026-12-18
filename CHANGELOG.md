@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## v5.5.0
+
+### Features
+
+- **Abuse limits (web server)**: Each client IP can start 10 scans per hour (`--ip-scan-limit`, `--ip-scan-window`). IPv6 clients count per /64. A request over the limit gets HTTP 429 with `Retry-After`
+- **Target cooldown (web server)**: Each host gets one scan per option set in 5 minutes (`--target-cooldown`). A request with the identical target gets that scan again. A request for another path or port of the host gets HTTP 429 with `Retry-After`. Nobody can use the service to hammer one host
+- **Status stream cap (web server)**: Each client IP can keep 4 status streams open (`--max-streams-per-ip`)
+
+### Fixes
+
+- **SSRF guard bypass (web server)**: A target with a path or in brackets (`10.0.0.1/`, `[::ffff:10.0.0.1]`) passed the check, because the check could not resolve the raw input and let it through. The check now uses the parser of the scan engine, and refuses a target when DNS fails with an error other than "not found"
+- **SSRF through redirects (web server)**: With "Follow redirects", the scan of a redirect target connected to internal addresses. The header, content and well-known files scans also followed redirects to internal addresses. The scan engine now checks every connection after DNS resolution (TCP and QUIC), which also stops DNS rebinding
+- **Scan IDs (web server)**: Scan IDs were sequential numbers, so anybody could read the targets and results of all scans. They are now random UUIDs
+- **Client IP (web server)**: The server took the client IP from the left end of `X-Forwarded-For`, which the client controls. It now takes the rightmost public address, and ignores `X-Real-IP`
+- **Blocklist (web server)**: An invalid CIDR in `IP_BLOCKLIST` now stops the server at start. Before, the server skipped it with a warning
+
 ## v5.4.75
 
 ### Fixes
