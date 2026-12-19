@@ -113,8 +113,6 @@
 
 ## Web Interface
 
-- Test the rate limiter and the target cooldown against a real Redis (429, `Retry-After`, recent scan for an identical target).
-- After the egress policy is live: run a scan from the pod to an internal address and to a hydra site; the first must time out, the second must work.
 - Proper CORS configuration
 - CSRF protection
 - Security headers (HSTS, XSS prevention, etc.)
