@@ -121,7 +121,20 @@ All scan features are automatically enabled — no flags needed.
 | --- | --- |
 | `ALLOW_PRIVATE_TARGETS=1` | Allow scanning private/loopback/link-local targets. Off by default - the server refuses them (SSRF guard) so it can't be tricked into probing internal hosts. Enable only for deliberate LAN scanning. |
 | `DOMAIN_BLOCKLIST` | Newline-separated domains to refuse (matches the domain and its subdomains). |
-| `IP_BLOCKLIST` | Newline-separated CIDRs to refuse, in addition to the always-blocked private ranges. |
+| `IP_BLOCKLIST` | Newline-separated CIDRs to refuse, in addition to the always-blocked private ranges. An invalid entry stops the server at start. |
+
+The server checks the target before it queues the scan. The scan engine then checks each connection after DNS resolution, also for redirect targets and DNS rebinding.
+
+**Abuse limits (web server flags):**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--ip-scan-limit` | `10` | Scans per client IP in each window. IPv6 clients count per /64. `0` disables the limit. |
+| `--ip-scan-window` | `1h` | Window of `--ip-scan-limit`. |
+| `--target-cooldown` | `5m` | One scan per host and options in this time. A request with the identical target gets the recent scan. A request for another path or port of the host gets HTTP 429. `0` disables it. |
+| `--max-streams-per-ip` | `4` | Open status streams (`/api/scan/{id}/events`) per client IP. |
+
+The client IP is the rightmost public address in `X-Forwarded-For`, when the direct peer is an internal proxy. Otherwise it is the peer address.
 
 ## Project Structure
 

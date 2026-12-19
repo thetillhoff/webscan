@@ -3,11 +3,12 @@ package webserver
 import (
 	"context"
 	"embed"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/webscan"
 )
 
@@ -61,10 +63,12 @@ type Server struct {
 	redis               *redis.Client
 	queueKey            string
 	jobPrefix           string
-	jobIDKey            string
 	blockedDomains      []string
-	blockedCIDRs        []*net.IPNet
-	allowPrivateTargets bool
+	guard               *netguard.Guard
+	ipScanLimit         int
+	ipScanWindow        time.Duration
+	targetCooldown      time.Duration
+	streams             *streamLimiter
 }
 
 func NewServer(
@@ -85,6 +89,10 @@ func NewServer(
 	domainBlocklist []string,
 	ipBlocklist []string,
 	allowPrivateTargets bool,
+	ipScanLimit int,
+	ipScanWindow time.Duration,
+	targetCooldown time.Duration,
+	maxStreamsPerIP int,
 ) (*Server, error) {
 	if writeMutex == nil {
 		writeMutex = &sync.Mutex{}
@@ -122,14 +130,13 @@ func NewServer(
 		requestTimeout = 5 * time.Second
 	}
 
-	var blockedCIDRs []*net.IPNet
+	var blockedPrefixes []netip.Prefix
 	for _, entry := range ipBlocklist {
-		_, cidr, err := net.ParseCIDR(entry)
+		prefix, err := netip.ParsePrefix(entry)
 		if err != nil {
-			slog.Warn("invalid CIDR in IP_BLOCKLIST, skipping", "entry", entry, "error", err)
-			continue
+			return nil, fmt.Errorf("invalid CIDR %q in IP_BLOCKLIST: %w", entry, err)
 		}
-		blockedCIDRs = append(blockedCIDRs, cidr)
+		blockedPrefixes = append(blockedPrefixes, prefix.Masked())
 	}
 
 	server := &Server{
@@ -151,10 +158,12 @@ func NewServer(
 		redis:               redisClient,
 		queueKey:            "webscan:jobs:queue",
 		jobPrefix:           "webscan:job:",
-		jobIDKey:            "webscan:jobs:next_id",
 		blockedDomains:      domainBlocklist,
-		blockedCIDRs:        blockedCIDRs,
-		allowPrivateTargets: allowPrivateTargets,
+		guard:               netguard.New(allowPrivateTargets, blockedPrefixes),
+		ipScanLimit:         ipScanLimit,
+		ipScanWindow:        ipScanWindow,
+		targetCooldown:      targetCooldown,
+		streams:             newStreamLimiter(maxStreamsPerIP),
 	}
 
 	server.setupRouter()

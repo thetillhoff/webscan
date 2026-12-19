@@ -84,14 +84,6 @@ func (s *Server) jobKey(jobID string) string {
 	return s.jobPrefix + jobID
 }
 
-func (s *Server) nextJobID(ctx context.Context) (string, error) {
-	id, err := s.redis.Incr(ctx, s.jobIDKey).Result()
-	if err != nil {
-		return "", err
-	}
-	return strconv.FormatInt(id, 10), nil
-}
-
 func (s *Server) loadJob(ctx context.Context, jobID string) (ScanResponse, error) {
 	data, err := s.redis.HGetAll(ctx, s.jobKey(jobID)).Result()
 	if err != nil {
@@ -323,10 +315,17 @@ func (s *Server) finishJob(ctx context.Context, jobKey, status, result, statusOu
 // single connection, pushed on the same cadence the worker persists updates.
 func (s *Server) scanEventsHandler(w http.ResponseWriter, r *http.Request) {
 	jobID := r.PathValue("id")
-	if jobID == "" {
+	if !validJobID(jobID) {
 		http.Error(w, "invalid job id", http.StatusBadRequest)
 		return
 	}
+
+	remoteIP := getRemoteIP(r)
+	if !s.streams.acquire(remoteIP) {
+		http.Error(w, "too many open status streams", http.StatusTooManyRequests)
+		return
+	}
+	defer s.streams.release(remoteIP)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -390,6 +389,7 @@ func (s *Server) newEngine(stdout io.Writer, statusOut io.Writer, followRedirect
 		s.requestTimeout,
 		s.scanOptions,
 		s.writeMutex,
+		s.guard,
 	)
 	if err != nil {
 		return nil, err

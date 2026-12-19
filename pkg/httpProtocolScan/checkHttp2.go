@@ -4,20 +4,23 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
 	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
 
-func checkHTTP2(target types.Target, timeout time.Duration) (string, error) {
+func checkHTTP2(target types.Target, timeout time.Duration, guard *netguard.Guard) (string, error) {
 	var (
 		err    error
 		client = &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
 				ForceAttemptHTTP2: true,
+				DialContext:       (&net.Dialer{Control: guard.Control}).DialContext,
 				TLSClientConfig: &tls.Config{
 					InsecureSkipVerify: true,
 				},

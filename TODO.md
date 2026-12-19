@@ -113,8 +113,8 @@
 
 ## Web Interface
 
-- SSRF: close residual DNS-rebinding TOCTOU — the guard resolves+checks the target, but the scan engine re-resolves it; pin the resolved IP into the scan so a flipped A-record can't redirect it to an internal host
-- Rate limiting (IP-based)
+- Test the rate limiter and the target cooldown against a real Redis (429, `Retry-After`, recent scan for an identical target).
+- After the egress policy is live: run a scan from the pod to an internal address and to a hydra site; the first must time out, the second must work.
 - Proper CORS configuration
 - CSRF protection
 - Security headers (HSTS, XSS prevention, etc.)

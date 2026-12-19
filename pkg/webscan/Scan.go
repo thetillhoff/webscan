@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
+	"slices"
 
 	"github.com/thetillhoff/webscan/v5/pkg/dnsScan"
 	"github.com/thetillhoff/webscan/v5/pkg/htmlContentScan"
@@ -91,7 +93,7 @@ func (engine *Engine) scanWebTarget(target types.Target, httpAvail, httpsAvail b
 	if engine.knownFilesScan {
 		if err := emitDualSchema(httpAvail, httpsAvail,
 			func(s types.Schema) (knownFilesScan.Result, error) {
-				return knownFilesScan.Scan(target, &engine.status, s, knownFilesScan.WithTimeout(engine.timeout)), nil
+				return knownFilesScan.Scan(target, &engine.status, s, knownFilesScan.WithTimeout(engine.timeout), knownFilesScan.WithGuard(engine.guard)), nil
 			},
 			func(a, b knownFilesScan.Result) bool { return a.EqualContent(b) },
 			func(r knownFilesScan.Result, label string) { knownFilesScan.PrintResult(r, label, engine.stdout) },
@@ -161,6 +163,13 @@ func (engine *Engine) Scan(ctx context.Context, input string) error {
 	}
 
 	dnsScan.PrintResult(engine.dnsScanResult, engine.stdout)
+
+	// Port and TLS scans dial these addresses directly, without the dial-time guard.
+	for _, ip := range slices.Concat(engine.dnsScanResult.ARecords, engine.dnsScanResult.AAAARecords) {
+		if !engine.guard.Allowed(net.ParseIP(ip)) {
+			return fmt.Errorf("target resolves to %s, which is not allowed", ip)
+		}
+	}
 
 	// Without A/AAAA records there is nothing to connect to, so all
 	// IP-dependent phases (port, TLS, HTTP) are skipped.
@@ -247,6 +256,7 @@ func (engine *Engine) Scan(ctx context.Context, input string) error {
 			httpProtocolScan.WithIsAvailableViaPort80(engine.portScanResult.IsPortOpen(80)),
 			httpProtocolScan.WithIsAvailableViaPort443(engine.portScanResult.IsPortOpen(443)),
 			httpProtocolScan.WithTimeout(engine.timeout),
+			httpProtocolScan.WithGuard(engine.guard),
 		)
 		if err != nil {
 			return err
@@ -338,6 +348,7 @@ func (engine *Engine) Scan(ctx context.Context, input string) error {
 				httpProtocolScan.WithIsAvailableViaPort80(schema == types.HTTP),
 				httpProtocolScan.WithIsAvailableViaPort443(schema == types.HTTPS),
 				httpProtocolScan.WithTimeout(engine.timeout),
+				httpProtocolScan.WithGuard(engine.guard),
 			)
 			if protocolErr != nil {
 				slog.Debug("webscan: redirect protocol scan failed", "target", loc, "error", protocolErr)

@@ -3,14 +3,21 @@ package webserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/thetillhoff/webscan/v5/pkg/netguard"
+	"github.com/thetillhoff/webscan/v5/pkg/types"
 )
 
 type ScanRequest struct {
@@ -59,24 +66,13 @@ func (s *Server) scanHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.isBlocked(r.Context(), req.Target) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "target is not allowed"})
+	target, err := s.parseAllowedTarget(r.Context(), req.Target)
+	if errors.Is(err, errTargetNotAllowed) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 		return
 	}
-
-	queueLen, err := s.redis.LLen(r.Context(), s.queueKey).Result()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "queue unavailable"})
-		return
-	}
-	if queueLen >= int64(s.maxQueueSize) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "queue full, please retry shortly"})
-		return
-	}
-
-	jobID, err := s.nextJobID(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create job"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid target"})
 		return
 	}
 
@@ -90,6 +86,55 @@ func (s *Server) scanHandler(w http.ResponseWriter, r *http.Request) {
 		fullPortScan = *req.FullPortScan
 	}
 
+	// One scan per host and options in each cooldown, so that nobody can use this
+	// service to hammer one host.
+	cooldownKey := s.cooldownKey(target.Hostname(), follow, fullPortScan)
+	if recentJobID, err := s.redis.Get(r.Context(), cooldownKey).Result(); err == nil {
+		s.writeRecentJob(w, r, cooldownKey, recentJobID, req.Target)
+		return
+	} else if err != redis.Nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rate limiter unavailable"})
+		return
+	}
+
+	queueLen, err := s.redis.LLen(r.Context(), s.queueKey).Result()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "queue unavailable"})
+		return
+	}
+	if queueLen >= int64(s.maxQueueSize) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "queue full, please retry shortly"})
+		return
+	}
+
+	retryAfter, err := s.takeIPQuota(r.Context(), remoteIP)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rate limiter unavailable"})
+		return
+	}
+	if retryAfter > 0 {
+		writeRetryAfter(w, retryAfter, fmt.Sprintf("scan limit reached (%d per %s), retry in %s", s.ipScanLimit, s.ipScanWindow, retryAfter))
+		return
+	}
+
+	jobID := uuid.NewV4().String()
+	if s.targetCooldown > 0 {
+		created, err := s.redis.SetNX(r.Context(), cooldownKey, jobID, s.targetCooldown).Result()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rate limiter unavailable"})
+			return
+		}
+		if !created { // another request for this target won the race
+			recentJobID, err := s.redis.Get(r.Context(), cooldownKey).Result()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rate limiter unavailable"})
+				return
+			}
+			s.writeRecentJob(w, r, cooldownKey, recentJobID, req.Target)
+			return
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	jobKey := s.jobKey(jobID)
 	values := map[string]any{
@@ -101,6 +146,7 @@ func (s *Server) scanHandler(w http.ResponseWriter, r *http.Request) {
 		"created_at":     now,
 	}
 	if err := s.redis.HSet(r.Context(), jobKey, values).Err(); err != nil {
+		s.redis.Del(r.Context(), cooldownKey)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not persist job"})
 		return
 	}
@@ -108,6 +154,7 @@ func (s *Server) scanHandler(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("could not set job ttl", "job_id", jobID, "error", err)
 	}
 	if err := s.redis.LPush(r.Context(), s.queueKey, jobID).Err(); err != nil {
+		s.redis.Del(r.Context(), cooldownKey)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not enqueue job"})
 		return
 	}
@@ -123,7 +170,7 @@ func (s *Server) scanHandler(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) scanStatusHandler(w http.ResponseWriter, r *http.Request) {
 	jobID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/scan/"))
-	if jobID == "" || strings.Contains(jobID, "/") {
+	if !validJobID(jobID) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid job id"})
 		return
 	}
@@ -145,20 +192,28 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
-// isBlocked decides whether a scan target must be refused. It resolves
-// hostnames so that a name pointing at an internal address can't slip past the
-// IP checks (the core SSRF protection). Private/loopback/link-local/reserved
-// addresses are blocked unless allowPrivateTargets is set (for deliberate LAN
-// scanning). ctx bounds the DNS lookup.
-//
-// ponytail: residual DNS-rebinding TOCTOU remains — the target is re-resolved
-// by the scan engine after this check. Closing that needs the engine to scan
-// the exact IP resolved here; tracked in TODO.md.
-func (s *Server) isBlocked(ctx context.Context, target string) bool {
-	host := strings.ToLower(strings.TrimSpace(extractHost(target)))
+var errTargetNotAllowed = errors.New("target is not allowed")
+
+// parseAllowedTarget uses the parser of the scan engine, so the check sees the
+// same host that the scan connects to.
+func (s *Server) parseAllowedTarget(ctx context.Context, raw string) (types.Target, error) {
+	target, err := types.NewTarget(raw)
+	if err != nil {
+		return target, err
+	}
+	if s.isBlocked(ctx, target.Hostname()) {
+		return target, errTargetNotAllowed
+	}
+	return target, nil
+}
+
+// isBlocked refuses a target early, with a clear message. The guard in the scan
+// engine checks each connection again, which also covers DNS rebinding and redirects.
+func (s *Server) isBlocked(ctx context.Context, host string) bool {
+	host = strings.ToLower(host)
 
 	if ip := net.ParseIP(host); ip != nil {
-		return s.ipBlocked(ip)
+		return !s.guard.Allowed(ip)
 	}
 
 	for _, entry := range s.blockedDomains {
@@ -169,53 +224,16 @@ func (s *Server) isBlocked(ctx context.Context, target string) bool {
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		// Let unresolvable targets through; the scan itself will fail cleanly.
-		return false
+		// A name without addresses gets only a DNS scan, which connects to no host.
+		var dnsErr *net.DNSError
+		return !errors.As(err, &dnsErr) || !dnsErr.IsNotFound
 	}
 	for _, addr := range addrs {
-		if s.ipBlocked(addr.IP) {
+		if !s.guard.Allowed(addr.IP) {
 			return true
 		}
 	}
 	return false
-}
-
-func (s *Server) ipBlocked(ip net.IP) bool {
-	if !s.allowPrivateTargets && isPrivateOrReserved(ip) {
-		return true
-	}
-	for _, cidr := range s.blockedCIDRs {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// cgnatRange is RFC6598 (100.64.0.0/10), not covered by net.IP.IsPrivate.
-var cgnatRange = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
-
-func isPrivateOrReserved(ip net.IP) bool {
-	return ip.IsLoopback() ||
-		ip.IsPrivate() || // RFC1918 + RFC4193 ULA (fc00::/7)
-		ip.IsLinkLocalUnicast() || // 169.254.0.0/16 + fe80::/10 (covers 169.254.169.254)
-		ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() ||
-		ip.IsMulticast() ||
-		cgnatRange.Contains(ip)
-}
-
-func extractHost(target string) string {
-	if strings.Contains(target, "://") {
-		if u, err := url.Parse(target); err == nil {
-			return u.Hostname()
-		}
-	}
-	host, _, err := net.SplitHostPort(target)
-	if err != nil {
-		return target
-	}
-	return host
 }
 
 func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
@@ -262,24 +280,32 @@ func (s *Server) scanPageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getRemoteIP returns the client IP. X-Forwarded-For / X-Real-IP are only
-// trusted when the direct peer is a private/loopback address (i.e. a reverse
-// proxy on the same network); otherwise they are attacker-spoofable, so the
-// real peer address is used.
+// getRemoteIP returns the client IP. A proxy appends the address of its peer to
+// X-Forwarded-For, so only the right end of the list is trustworthy: the client
+// can write any value to the left. The header counts only when the direct peer
+// is an internal proxy.
 func getRemoteIP(r *http.Request) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(peer); err == nil {
 		peer = host
 	}
 
-	peerIP := net.ParseIP(peer)
-	if peerIP != nil && isPrivateOrReserved(peerIP) {
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			parts := strings.Split(forwarded, ",")
-			return strings.TrimSpace(parts[0])
+	peerAddr, err := netip.ParseAddr(peer)
+	if err != nil || netguard.IsPublic(peerAddr) {
+		return peer
+	}
+
+	var hops []string
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(header, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return peer
 		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			return realIP
+		if netguard.IsPublic(addr) {
+			return addr.Unmap().String()
 		}
 	}
 	return peer
