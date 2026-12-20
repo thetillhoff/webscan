@@ -8,7 +8,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24
 	github.com/miekg/dns v1.1.74
 	github.com/openrdap/rdap v0.10.2
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/urfave/cli/v3 v3.16.0
 	golang.org/x/net v0.65.0
